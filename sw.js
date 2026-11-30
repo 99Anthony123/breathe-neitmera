@@ -1,5 +1,5 @@
 // Bump VERSION on every release so phones fetch the new files.
-const VERSION = '8';
+const VERSION = '9';
 const CACHE = 'apnoe-' + VERSION;
 const FILES = [
   './', 'index.html', 'manifest.webmanifest',

@@ -225,6 +225,19 @@ input:focus { border-color: var(--ink); outline: none; }
 .chartcard h4 { margin: 0; font: 700 13px/1 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .chartcard p { margin: 0; font-size: 13px; color: var(--muted); }
 .row.one { grid-template-columns: 1fr; }
+
+/* Effort rating and comment */
+.fb { display: grid; gap: 8px; }
+.fb h4 { margin: 0; font: 700 13px/1 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.fb-q { font-weight: 600; font-size: 14px; color: var(--muted); }
+.rate { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.rate button { min-height: 48px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: 500 20px var(--font-num); }
+.rate button[aria-pressed="true"] { background: color-mix(in srgb, var(--p-empty) 24%, var(--surface)); border-color: var(--p-empty); color: var(--p-empty); font-weight: 700; }
+.rate-ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.fb textarea { width: 100%; min-height: 84px; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; line-height: 1.35; resize: vertical; }
+.fb textarea:focus { border-color: var(--ink); outline: none; }
+.effort { font-weight: 700; color: var(--p-empty); }
+.row-note { font-size: 14px; color: var(--muted); font-style: italic; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 2px; }
 .pb { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 8px; background: color-mix(in srgb, var(--p-empty) 22%, transparent); color: var(--p-empty); font: 700 12px var(--font-body); letter-spacing: .04em; vertical-align: middle; }
 .m-big { font: 500 clamp(76px, 25vw, 132px)/1 var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: -0.04em; color: var(--phase); }
 .m-bar { width: min(80%, 360px); }
@@ -520,6 +533,31 @@ function bindTrain() {
   });
 }
 
+/* ---------- Effort rating (1-5) and comment, shared by all save dialogs and editors ---------- */
+function fbHtml(e) {
+  return `<div class="fb"><h4>How it went (optional)</h4>
+    <div class="fb-q">How hard was it?</div>
+    <div class="rate" role="group" aria-label="Effort from 1 (easy) to 5 (hardest)">${[1, 2, 3, 4, 5].map(i => `<button type="button" data-r="${i}" aria-pressed="false" aria-label="Effort ${i} of 5">${i}</button>`).join('')}</div>
+    <div class="rate-ends"><span>1 easy</span><span>5 hardest</span></div>
+    <label class="field"><span>Comment</span><textarea id="fb-note" maxlength="500" rows="3" placeholder="Circumstances, e.g. had a coffee, slept badly, stressed">${esc((e && e.note) || '')}</textarea></label>
+  </div>`;
+}
+function bindFb(root, e) {
+  let rate = (e && e.rate) || 0;
+  const btns = Array.from(root.querySelectorAll('.rate button'));
+  const paint = () => btns.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.r === rate)));
+  btns.forEach(b => { b.onclick = () => { rate = rate === +b.dataset.r ? 0 : +b.dataset.r; paint(); }; });   // tap the chosen number again to clear it
+  paint();
+  return () => ({ rate, note: root.querySelector('#fb-note').value.trim().slice(0, 500) });
+}
+function applyFb(entry, v) { delete entry.rate; delete entry.note; if (v.rate) entry.rate = v.rate; if (v.note) entry.note = v.note; }
+function cleanFb(x, e) {
+  const r = Math.round(Number(x.rate)); if (r >= 1 && r <= 5) e.rate = r;
+  const t = typeof x.note === 'string' ? x.note.trim().slice(0, 500) : ''; if (t) e.note = t;
+}
+const fbChip = e => e.rate ? `<span class="effort">Effort ${e.rate}/5</span>` : '';
+const fbNote = e => e.note ? `<span class="row-note">${esc(e.note)}</span>` : '';
+
 /* ---------- History view ---------- */
 function renderHistory() {
   const items = H.slice().sort((a, b) => b.ts - a.ts);
@@ -532,7 +570,8 @@ function renderHistory() {
       <button type="button" class="row-main" data-act="edit" data-id="${esc(e.id)}" aria-label="Edit ${esc(e.name)}">
         <span class="row-name">${esc(e.name)}</span>
         <span class="row-date">${esc(when)}</span>
-        <span class="row-meta">${patternHtml(e)}<span>${rd}</span><span>${fmt(e.rounds * cycleOf(e))}</span>${e.hr ? `<span class="hrmeta">♥ ${e.hr.avg} avg · ${e.hr.max} max</span>` : ''}</span>
+        <span class="row-meta">${patternHtml(e)}<span>${rd}</span><span>${fmt(e.rounds * cycleOf(e))}</span>${e.hr ? `<span class="hrmeta">♥ ${e.hr.avg} avg · ${e.hr.max} max</span>` : ''}${fbChip(e)}</span>
+        ${fbNote(e)}
       </button>
       <button type="button" class="row-again" data-act="again" data-id="${esc(e.id)}" aria-label="Train again with ${esc(e.name)}">Train<br>again</button>
     </li>`;
@@ -575,7 +614,7 @@ $('#view-history').addEventListener('click', e => {
 });
 function exportBackup() {
   try {
-    const blob = new Blob([JSON.stringify({ app: 'apnoe-trainer', version: 4, history: H, templates: T, maxhold: M }, null, 1)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ app: 'apnoe-trainer', version: 5, history: H, templates: T, maxhold: M }, null, 1)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = `apnoe-backup-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -588,6 +627,7 @@ function cleanMax(x) {
   const e = { id: String(x.id || '').slice(0, 40), ts: Number(x.ts), holdS: n(x.holdS, 7200), relaxS: n(x.relaxS, 7200) };
   if (x.hr && Array.isArray(x.hr.v)) { const hs = hrSummary(x.hr.v.slice(0, 20000).map(a => n(a, 250))); if (hs) e.hr = hs; }
   if (Number(x.restHr) > 0) e.restHr = n(x.restHr, 250);
+  cleanFb(x, e);
   return e.id && Number.isFinite(e.ts) && e.holdS > 0 ? e : null;
 }
 function cleanEntry(x) {
@@ -597,6 +637,7 @@ function cleanEntry(x) {
     inS: n(x.inS, 600), holdS: n(x.holdS, 600), outS: n(x.outS, 600), emptyS: n(x.emptyS, 600), rounds: n(x.rounds, 500) };
   e.planned = Math.max(e.rounds, n(x.planned, 500));
   if (x.hr && Array.isArray(x.hr.v)) { const hs = hrSummary(x.hr.v.slice(0, 20000).map(a => n(a, 250))); if (hs) e.hr = hs; }
+  cleanFb(x, e);
   return e.id && Number.isFinite(e.ts) && cycleOf(e) > 0 ? e : null;
 }
 $('#view-history').addEventListener('change', ev => {
@@ -700,6 +741,7 @@ function openEditor(entry) {
     <h3>${isNew ? 'Add training' : 'Edit training'}</h3>
     <label class="field"><span>Name</span><input id="e-name" type="text" maxlength="40" value="${esc(e.name)}"></label>
     <label class="field"><span>Date and time</span><input id="e-ts" type="datetime-local" value="${toLocalInput(e.ts)}"></label>
+    ${fbHtml(e)}
     <div class="grid4">${f}</div>
     <label class="field"><span>Rounds completed</span><input id="e-rounds" type="number" inputmode="numeric" min="0" max="500" value="${e.rounds}"></label>
     ${e.hr ? `<div class="hrbox" id="e-hrbox"><h4>Heart rate</h4>${hrChart(e)}<p>Avg ${e.hr.avg} · Min ${e.hr.min} · Max ${e.hr.max} bpm. Shaded areas are the breath holds.</p><button type="button" class="linkbtn" id="e-dhr">Remove heart rate data</button></div>` : ''}
@@ -709,6 +751,7 @@ function openEditor(entry) {
       <div class="btnrow two"><button type="button" class="btn ghost" id="e-cancel">Cancel</button>${isNew ? '' : '<button type="button" class="btn ghost" id="e-del">Delete</button>'}</div>
     </div>`, root => {
     $('#e-cancel', root).onclick = closeDialog;
+    const fb = bindFb(root, e);
     let dropHr = false;
     const dhr = $('#e-dhr', root);
     if (dhr) dhr.onclick = () => { dropHr = !dropHr; $('#e-hrbox', root).style.opacity = dropHr ? '.45' : ''; dhr.textContent = dropHr ? 'Heart rate data will be removed. Undo' : 'Remove heart rate data'; };
@@ -721,6 +764,7 @@ function openEditor(entry) {
       next.planned = Math.max(next.rounds, entry && entry.planned ? entry.planned : next.rounds);
       if (entry && entry.planned && entry.planned >= next.rounds) next.planned = entry.planned;
       if (entry && entry.hr && !dropHr) next.hr = entry.hr;
+      applyFb(next, fb());
       if (isNew) H.push(next); else H[H.findIndex(h => h.id === e.id)] = next;
       saveHistory(); renderHistory(); closeDialog(); toast(isNew ? 'Added to history' : 'Changes saved');
     };
@@ -783,7 +827,8 @@ function maxHistoryHtml() {
       <button type="button" class="row-main" data-act="edit-max" data-id="${esc(e.id)}" aria-label="Edit max hold from ${esc(mhWhen(e.ts))}">
         <span class="row-name">${fmt(e.holdS)}${e.holdS === best ? '<span class="pb">BEST</span>' : ''}</span>
         <span class="row-date">${esc(mhWhen(e.ts))}</span>
-        <span class="row-meta">${e.relaxS ? `<span>Relaxed ${fmt(e.relaxS)}</span>` : ''}${e.restHr ? `<span class="hrmeta">♥ rest ${e.restHr}</span>` : ''}${e.hr ? `<span class="hrmeta">♥ peak ${e.hr.max}</span>` : ''}</span>
+        <span class="row-meta">${e.relaxS ? `<span>Relaxed ${fmt(e.relaxS)}</span>` : ''}${e.restHr ? `<span class="hrmeta">♥ rest ${e.restHr}</span>` : ''}${e.hr ? `<span class="hrmeta">♥ peak ${e.hr.max}</span>` : ''}${fbChip(e)}</span>
+        ${fbNote(e)}
       </button></li>`).join('');
   return `
     <div class="stats">
@@ -803,6 +848,7 @@ function openMaxEditor(entry) {
   openDialog(`
     <h3>${isNew ? 'Add max hold' : 'Edit max hold'}</h3>
     <label class="field"><span>Date and time</span><input id="e-ts" type="datetime-local" value="${toLocalInput(e.ts)}"></label>
+    ${fbHtml(e)}
     <div class="grid4">
       <label class="field"><span>Hold time (minutes)</span><input id="e-hm" type="number" inputmode="numeric" min="0" max="120" value="${Math.floor(e.holdS / 60)}"></label>
       <label class="field"><span>Hold time (seconds)</span><input id="e-hs" type="number" inputmode="numeric" min="0" max="59" value="${e.holdS % 60}"></label>
@@ -815,6 +861,7 @@ function openMaxEditor(entry) {
       <div class="btnrow two"><button type="button" class="btn ghost" id="e-cancel">Cancel</button>${isNew ? '' : '<button type="button" class="btn ghost" id="e-del">Delete</button>'}</div>
     </div>`, root => {
     $('#e-cancel', root).onclick = closeDialog;
+    const fb = bindFb(root, e);
     let dropHr = false;
     const dhr = $('#e-dhr', root);
     if (dhr) dhr.onclick = () => { dropHr = !dropHr; $('#e-hrbox', root).style.opacity = dropHr ? '.45' : ''; dhr.textContent = dropHr ? 'Heart rate data will be removed. Undo' : 'Remove heart rate data'; };
@@ -825,6 +872,7 @@ function openMaxEditor(entry) {
       if (holdS < 1) { $('#e-err', root).textContent = 'Enter a hold time above 0.'; return; }
       const next = { id: e.id || ('m' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), ts, holdS, relaxS: num($('#e-relax', root), 0, 7200, 0) };
       if (entry && entry.hr && !dropHr) { next.hr = entry.hr; if (entry.restHr) next.restHr = entry.restHr; }
+      applyFb(next, fb());
       if (isNew) M.push(next); else M[M.findIndex(m => m.id === e.id)] = next;
       saveMax(); renderHistory(); closeDialog(); toast(isNew ? 'Added to history' : 'Changes saved');
     };
@@ -1125,9 +1173,11 @@ function finishSession(complete) {
     <p>${esc(entry.name)} · ${patternHtml(entry)}</p>
     <div class="big-stats"><div><b>${done}/${s.rounds}</b><span>Rounds</span></div><div><b>${fmt(done * s.cycleMs / 1000)}</b><span>Time</span></div></div>
     ${hs ? `<div class="big-stats"><div><b style="color:var(--hr)">${hs.avg}</b><span>Avg heart rate</span></div><div><b style="color:var(--hr)">${hs.max}</b><span>Max heart rate</span></div></div>` : ''}
+    ${fbHtml(null)}
     <p style="color:var(--ink);font-weight:600">Save this training to your history?</p>
     <div class="btnrow"><button type="button" class="btn" id="v-save" autofocus>Save to history</button><button type="button" class="btn ghost" id="v-skip">Don’t save</button></div>`, root => {
-    $('#v-save', root).onclick = () => { delete $('#dlg').dataset.lock; H.push(entry); saveHistory(); renderHistory(); closeDialog(); closeSession(); showTab('history'); toast('Saved to history'); };
+    const fb = bindFb(root, null);
+    $('#v-save', root).onclick = () => { delete $('#dlg').dataset.lock; applyFb(entry, fb()); H.push(entry); saveHistory(); renderHistory(); closeDialog(); closeSession(); showTab('history'); toast('Saved to history'); };
     $('#v-skip', root).onclick = () => { delete $('#dlg').dataset.lock; closeDialog(); closeSession(); showTab('train'); };
   });
 }
@@ -1251,9 +1301,11 @@ function mEndHold() {
     <div class="big-stats"><div><b>${fmt(holdS)}</b><span>Hold time</span></div></div>
     ${M.length && holdS > prevBest ? '<p style="color:var(--p-empty);font-weight:700">New personal best!</p>' : ''}
     ${tiles.length ? `<div class="big-stats">${tiles.map(t => `<div><b style="color:var(--hr)">${t[1]}</b><span>${t[0]} heart rate</span></div>`).join('')}</div>` : ''}
+    ${fbHtml(null)}
     <p style="color:var(--ink);font-weight:600">Save this max hold to your history?</p>
     <div class="btnrow"><button type="button" class="btn" id="v-save" autofocus>Save to history</button><button type="button" class="btn ghost" id="v-skip">Don’t save</button></div>`, root => {
-    $('#v-save', root).onclick = () => { delete $('#dlg').dataset.lock; M.push(entry); saveMax(); histMode = 'max'; renderHistory(); closeDialog(); closeMax(); showTab('history'); toast('Saved to history'); };
+    const fb = bindFb(root, null);
+    $('#v-save', root).onclick = () => { delete $('#dlg').dataset.lock; applyFb(entry, fb()); M.push(entry); saveMax(); histMode = 'max'; renderHistory(); closeDialog(); closeMax(); showTab('history'); toast('Saved to history'); };
     $('#v-skip', root).onclick = () => { delete $('#dlg').dataset.lock; closeDialog(); closeMax(); showTab('max'); };
   });
 }

@@ -226,6 +226,16 @@ input:focus { border-color: var(--ink); outline: none; }
 .chartcard p { margin: 0; font-size: 13px; color: var(--muted); }
 .row.one { grid-template-columns: 1fr; }
 
+/* Heart-rate chart with touch-and-hold readout */
+.hrc { display: grid; gap: 4px; }
+.hr-read { min-height: 44px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--muted); }
+.hr-read .hr-num { white-space: nowrap; }
+.hr-read b { font: 500 28px var(--font-num); color: var(--hr); }
+.hr-read .hr-when { text-align: right; }
+.hrc svg { touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: crosshair; }
+.hr-cur { stroke: var(--ink); stroke-width: 1; opacity: .75; }
+.hr-dot { fill: var(--hr); stroke: var(--surface2); stroke-width: 2; }
+
 /* Effort rating and comment */
 .fb { display: grid; gap: 8px; }
 .fb h4 { margin: 0; font: 700 13px/1 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
@@ -627,6 +637,7 @@ function cleanMax(x) {
   const e = { id: String(x.id || '').slice(0, 40), ts: Number(x.ts), holdS: n(x.holdS, 7200), relaxS: n(x.relaxS, 7200) };
   if (x.hr && Array.isArray(x.hr.v)) { const hs = hrSummary(x.hr.v.slice(0, 20000).map(a => n(a, 250))); if (hs) e.hr = hs; }
   if (Number(x.restHr) > 0) e.restHr = n(x.restHr, 250);
+  if (e.hr && Array.isArray(x.pre)) { const pre = x.pre.slice(0, 20000).map(a => n(a, 250)); if (pre.filter(a => a > 0).length >= 5) e.pre = pre; }   // relaxation samples before the hold
   cleanFb(x, e);
   return e.id && Number.isFinite(e.ts) && e.holdS > 0 ? e : null;
 }
@@ -752,6 +763,7 @@ function openEditor(entry) {
     </div>`, root => {
     $('#e-cancel', root).onclick = closeDialog;
     const fb = bindFb(root, e);
+    bindHrScrub(root, e);
     let dropHr = false;
     const dhr = $('#e-dhr', root);
     if (dhr) dhr.onclick = () => { dropHr = !dropHr; $('#e-hrbox', root).style.opacity = dropHr ? '.45' : ''; dhr.textContent = dropHr ? 'Heart rate data will be removed. Undo' : 'Remove heart rate data'; };
@@ -854,7 +866,7 @@ function openMaxEditor(entry) {
       <label class="field"><span>Hold time (seconds)</span><input id="e-hs" type="number" inputmode="numeric" min="0" max="59" value="${e.holdS % 60}"></label>
     </div>
     <label class="field"><span>Relaxation before the hold (seconds, optional)</span><input id="e-relax" type="number" inputmode="numeric" min="0" max="7200" value="${e.relaxS || 0}"></label>
-    ${e.hr ? `<div class="hrbox" id="e-hrbox"><h4>Heart rate</h4>${hrChart(e)}<p>Avg ${e.hr.avg} · Min ${e.hr.min} · Max ${e.hr.max} bpm${e.restHr ? ` · Resting before: ${e.restHr}` : ''}.</p><button type="button" class="linkbtn" id="e-dhr">Remove heart rate data</button></div>` : ''}
+    ${e.hr ? `<div class="hrbox" id="e-hrbox"><h4>Heart rate</h4>${hrChart(e)}<p>During the hold: avg ${e.hr.avg} · min ${e.hr.min} · max ${e.hr.max} bpm${e.restHr ? ` · Resting before: ${e.restHr}` : ''}.${e.pre ? ' The shaded part after the dashed line is the breath hold.' : ''}</p><button type="button" class="linkbtn" id="e-dhr">Remove heart rate data</button></div>` : ''}
     <p class="err" id="e-err" role="alert"></p>
     <div class="btnrow" id="e-btns">
       <button type="button" class="btn" id="e-save">${isNew ? 'Add to history' : 'Save changes'}</button>
@@ -862,6 +874,7 @@ function openMaxEditor(entry) {
     </div>`, root => {
     $('#e-cancel', root).onclick = closeDialog;
     const fb = bindFb(root, e);
+    bindHrScrub(root, e);
     let dropHr = false;
     const dhr = $('#e-dhr', root);
     if (dhr) dhr.onclick = () => { dropHr = !dropHr; $('#e-hrbox', root).style.opacity = dropHr ? '.45' : ''; dhr.textContent = dropHr ? 'Heart rate data will be removed. Undo' : 'Remove heart rate data'; };
@@ -871,7 +884,7 @@ function openMaxEditor(entry) {
       if (!Number.isFinite(ts)) { $('#e-err', root).textContent = 'Enter a valid date and time.'; return; }
       if (holdS < 1) { $('#e-err', root).textContent = 'Enter a hold time above 0.'; return; }
       const next = { id: e.id || ('m' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), ts, holdS, relaxS: num($('#e-relax', root), 0, 7200, 0) };
-      if (entry && entry.hr && !dropHr) { next.hr = entry.hr; if (entry.restHr) next.restHr = entry.restHr; }
+      if (entry && entry.hr && !dropHr) { next.hr = entry.hr; if (entry.restHr) next.restHr = entry.restHr; if (entry.pre) next.pre = entry.pre; }
       applyFb(next, fb());
       if (isNew) M.push(next); else M[M.findIndex(m => m.id === e.id)] = next;
       saveMax(); renderHistory(); closeDialog(); toast(isNew ? 'Added to history' : 'Changes saved');
@@ -1017,14 +1030,30 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button[data-hr]'); if (!b) return;
   if (b.dataset.hr === 'connect') HR.connect(false); else if (b.dataset.hr === 'all') HR.connect(true); else if (b.dataset.hr === 'off') HR.disconnect();
 });
-function hrChart(e) {
-  const v = e.hr.v, n = v.length, W = 340, Ht = 150, L = 34, R = 6, T0 = 8, B = 20;
+// One shared description of a heart-rate chart: the samples, the geometry and the label for any moment in it.
+function hrModel(e) {
+  const train = cycleOf(e) > 0;
+  const k = !train && e.pre && e.pre.length ? e.pre.length : 0;          // max hold: seconds of relaxation shown before the hold
+  const v = k ? e.pre.concat(e.hr.v) : e.hr.v, n = v.length, W = 340, Ht = 150, L = 34, R = 6, T0 = 8, B = 20;
   const ok = v.filter(x => x > 0);
   let lo = Math.floor((Math.min(...ok) - 3) / 10) * 10, hi = Math.ceil((Math.max(...ok) + 3) / 10) * 10;
   if (hi - lo < 20) hi = lo + 20;
   const X = i => L + (W - L - R) * (n > 1 ? i / (n - 1) : 0), Y = x => T0 + (Ht - T0 - B) * (1 - (x - lo) / (hi - lo));
-  const cy = cycleOf(e); let bands = '';
-  if (cy > 0) for (let r = 0; r * cy < n; r++) {
+  const cy = cycleOf(e);
+  const label = i => {
+    if (train) {
+      const r = Math.floor(i / cy) + 1; let within = i % cy;
+      for (const p of PHASES) { const d = e[p.field]; if (within < d) return `${fmt(i)} · Round ${r} · ${p.name}`; within -= d; }
+      return fmt(i);
+    }
+    return k ? (i < k ? `Relaxation ${fmt(i)}` : `Hold ${fmt(i - k)}`) : `Hold ${fmt(i)}`;
+  };
+  return { v, n, k, train, W, Ht, L, R, T0, B, lo, hi, X, Y, label, cy };
+}
+function hrChart(e) {
+  const m = hrModel(e), { v, n, k, W, Ht, L, R, T0, B, lo, hi, X, Y, cy } = m;
+  let bands = '';
+  if (m.train) for (let r = 0; r * cy < n; r++) {
     let t = r * cy;
     for (const p of PHASES) {
       const d = e[p.field];
@@ -1035,14 +1064,43 @@ function hrChart(e) {
       t += d;
     }
   }
+  let marks = '';
+  if (k) {      // max hold with relaxation: the breath hold is the shaded part, starting at the dashed line
+    const xs = X(k);
+    bands += `<rect x="${xs.toFixed(1)}" y="${T0}" width="${Math.max(0.5, X(n - 1) - xs).toFixed(1)}" height="${Ht - T0 - B}" style="fill:var(--p-hold);opacity:.2"/>`;
+    marks = `<line x1="${xs.toFixed(1)}" x2="${xs.toFixed(1)}" y1="${T0}" y2="${Ht - B}" style="stroke:var(--p-hold);stroke-width:1.5;stroke-dasharray:4 3"/>
+      <text x="${(L + 4).toFixed(1)}" y="${T0 + 10}" style="fill:var(--muted);font-size:9px;font-weight:700;letter-spacing:.06em">RELAX</text>
+      <text x="${(xs + 4).toFixed(1)}" y="${T0 + 10}" style="fill:var(--p-hold);font-size:9px;font-weight:700;letter-spacing:.06em">HOLD</text>`;
+  }
   let d = '', pen = false;
   v.forEach((x, i) => { if (x > 0) { d += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(x).toFixed(1); pen = true; } else pen = false; });
   const mid = (lo + hi) / 2;
   const grid = [lo, mid, hi].map(g => `<line x1="${L}" x2="${W - R}" y1="${Y(g).toFixed(1)}" y2="${Y(g).toFixed(1)}" style="stroke:var(--line)"/><text x="${L - 5}" y="${(Y(g) + 3).toFixed(1)}" text-anchor="end" style="fill:var(--muted);font-size:10px">${Math.round(g)}</text>`).join('');
-  return `<svg viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Heart rate during the training">${bands}${grid}
+  return `<div class="hrc"><div class="hr-read" aria-live="polite"><span>Touch and hold the chart to read values.</span></div>
+    <svg viewBox="0 0 ${W} ${Ht}" role="img" aria-label="Heart rate during the ${k ? 'relaxation and breath hold' : 'training'}">${bands}${grid}${marks}
     <path d="${d}" style="fill:none;stroke:var(--hr);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round"/>
+    <line class="hr-cur" y1="${T0}" y2="${Ht - B}" style="display:none"/><circle class="hr-dot" r="4.5" style="display:none"/>
     <text x="${L}" y="${Ht - 5}" style="fill:var(--muted);font-size:10px">0:00</text>
-    <text x="${W - R}" y="${Ht - 5}" text-anchor="end" style="fill:var(--muted);font-size:10px">${fmt(n)}</text></svg>`;
+    <text x="${W - R}" y="${Ht - 5}" text-anchor="end" style="fill:var(--muted);font-size:10px">${fmt(n)}</text></svg></div>`;
+}
+// Touch (or hover) the chart to see the value at that moment, like in the Garmin app.
+function bindHrScrub(root, e) {
+  const box = root.querySelector('.hrc'); if (!box || !e.hr) return;
+  const svg = box.querySelector('svg'), rd = box.querySelector('.hr-read'), cur = svg.querySelector('.hr-cur'), dot = svg.querySelector('.hr-dot');
+  const m = hrModel(e); let down = false;
+  const show = ev => {
+    const r = svg.getBoundingClientRect(); if (!r.width) return;
+    const px = (ev.clientX - r.left) / r.width * m.W;
+    const i = clamp(Math.round((px - m.L) / (m.W - m.L - m.R) * (m.n - 1)), 0, m.n - 1), val = m.v[i], x = m.X(i);
+    cur.setAttribute('x1', x.toFixed(1)); cur.setAttribute('x2', x.toFixed(1)); cur.style.display = '';
+    if (val > 0) { dot.setAttribute('cx', x.toFixed(1)); dot.setAttribute('cy', m.Y(val).toFixed(1)); dot.style.display = ''; } else dot.style.display = 'none';
+    rd.innerHTML = `<span class="hr-num">${val > 0 ? `♥ <b>${val}</b> bpm` : 'No reading'}</span><span class="hr-when">${esc(m.label(i))}</span>`;
+  };
+  svg.addEventListener('pointerdown', ev => { down = true; try { svg.setPointerCapture(ev.pointerId); } catch (x) { /* optional */ } show(ev); });
+  svg.addEventListener('pointermove', ev => { if (down || ev.pointerType === 'mouse') show(ev); });
+  const up = () => { down = false; };
+  svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+  svg.addEventListener('contextmenu', ev => ev.preventDefault());
 }
 
 /* ---------- Session ---------- */
@@ -1288,6 +1346,7 @@ function mEndHold() {
   const holdS = Math.round(ms / 1000);
   const entry = { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ts: m.holdAt, holdS, relaxS: Math.round((m.holdStart - m.t0) / 1000) };
   const hs = hrSummary(m.hrHold); if (hs) entry.hr = hs;
+  if (hs) { const pre = m.hrRelax.slice(0, entry.relaxS); if (pre.filter(x => x > 0).length >= 5) entry.pre = pre; }   // one value per relaxation second, ends where the hold begins
   const rest = m.hrRelax.slice(-20).filter(x => x > 0);
   if (rest.length >= 3) entry.restHr = Math.round(rest.reduce((a, b) => a + b, 0) / rest.length);
   if (holdS < 1) { closeMax(); toast('Hold too short, nothing to save'); return; }
